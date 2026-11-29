@@ -2,99 +2,88 @@
 
 #include <math.h>
 #include <stddef.h>
+#include "../../Core/board_config.h"
 
-void event_default_config(event_config_t *cfg)
+static uint32_t last_evt_ms = 0;
+static bool has_evt = false;
+static uint32_t last_crash_ms = 0;
+static bool has_crash = false;
+
+static bool ema_init = false;
+static float ax_ema = 0.0f;
+static uint8_t brake_cnt = 0;
+static uint8_t roll_cnt = 0;
+
+void CBB_EventDetection_Reset(void)
 {
-    if (cfg == NULL) {
-        return;
-    }
-    cfg->brake_threshold_g = 0.45f;
-    cfg->brake_min_duration_ms = 200;
-    cfg->brake_min_speed_kmh = 2.0f;
-    cfg->crash_threshold_g = 2.5f;
-    cfg->cooldown_ms = 2000;
+    last_evt_ms = 0;
+    has_evt = false;
+    last_crash_ms = 0;
+    has_crash = false;
+    ema_init = false;
+    ax_ema = 0.0f;
+    brake_cnt = 0;
+    roll_cnt = 0;
 }
 
-void event_detector_init(event_detector_t *d, const event_config_t *cfg)
+bool CBB_EventDetection_Evaluate(const CBB_SensorSample *sample,
+                                 CBB_DetectedEvent *event)
 {
-    event_config_t config;
+    float ax, dyn_g;
+    bool crash_g, crash_gyro, rollover;
+    bool in_rearm, crash_rearm;
 
-    if (d == NULL) {
-        return;
-    }
-    /* Sao chép trước khi reset để chấp nhận cả cfg = &d->cfg. */
-    if (cfg != NULL) {
-        config = *cfg;
+    if (sample == NULL || event == NULL) return false;
+
+    // loc EMA truc X de bat phanh gap
+    ax = sample->accel_x_g - CBB_ACCEL_X_BIAS_G;
+    if (!ema_init) {
+        ax_ema = ax;
+        ema_init = true;
     } else {
-        event_default_config(&config);
-    }
-    *d = (event_detector_t){0};
-    d->cfg = config;
-}
-
-bool event_detector_update(event_detector_t *d, const event_input_t *in,
-                           event_t *out)
-{
-    float dynamic_g;
-    float vertical_g;
-    bool cooldown;
-
-    if (d == NULL || in == NULL || out == NULL) {
-        return false;
+        ax_ema += CBB_ACCEL_FILTER_ALPHA * (ax - ax_ema);
     }
 
-    /* Theo dõi đợt phanh cả khi đang trong cooldown. */
-    if (in->ax_g <= -d->cfg.brake_threshold_g) {
-        float peak_g = fabsf(in->ax_g);
-        if (!d->braking) {
-            d->braking = true;
-            d->brake_reported = false;
-            d->brake_start_ms = in->timestamp_ms;
-            d->brake_start_speed_kmh = in->speed_kmh;
-            d->brake_peak_g = peak_g;
-        } else if (peak_g > d->brake_peak_g) {
-            d->brake_peak_g = peak_g;
-        }
+    if (ax_ema <= CBB_HARD_BRAKE_X_G) {
+        if (brake_cnt < CBB_HARD_BRAKE_CONFIRM_SAMPLES) brake_cnt++;
     } else {
-        d->braking = false;
-        d->brake_reported = false;
+        brake_cnt = 0;
     }
 
-    cooldown = d->has_last_event &&
-        (uint32_t)(in->timestamp_ms - d->last_event_ms) < d->cfg.cooldown_ms;
-    if (cooldown) {
-        return false;
+    // kiem tra lat xe theo pitch / roll
+    rollover = (fabsf(sample->pitch_deg) >= CBB_ROLLOVER_ANGLE_DEG) ||
+               (fabsf(sample->roll_deg) >= CBB_ROLLOVER_ANGLE_DEG);
+    if (rollover) {
+        if (roll_cnt < CBB_ROLLOVER_CONFIRM_SAMPLES) roll_cnt++;
+    } else {
+        roll_cnt = 0;
     }
 
-    vertical_g = in->az_g - 1.0f;
-    dynamic_g = sqrtf(in->ax_g * in->ax_g + in->ay_g * in->ay_g +
-                      vertical_g * vertical_g);
-    if (dynamic_g >= d->cfg.crash_threshold_g) {
-        *out = (event_t){EVT_CRASH, in->timestamp_ms, dynamic_g, in->speed_kmh};
-        d->brake_reported = true;
-    } else if (d->braking && !d->brake_reported &&
-               (uint32_t)(in->timestamp_ms - d->brake_start_ms) >=
-                   d->cfg.brake_min_duration_ms &&
-               d->brake_start_speed_kmh >= d->cfg.brake_min_speed_kmh) {
-        *out = (event_t){EVT_HARD_BRAKE, in->timestamp_ms, d->brake_peak_g,
-                        d->brake_start_speed_kmh};
-        d->brake_reported = true;
+    in_rearm = has_evt && ((uint32_t)(sample->timestamp_ms - last_evt_ms) < CBB_EVENT_REARM_MS);
+    crash_rearm = has_crash && ((uint32_t)(sample->timestamp_ms - last_crash_ms) < CBB_EVENT_REARM_MS);
+
+    dyn_g = fabsf(sample->accel_magnitude_g - 1.0f);
+    crash_g = (dyn_g >= CBB_CRASH_DELTA_G);
+    crash_gyro = (dyn_g >= CBB_CRASH_COMBO_DELTA_G) &&
+                 (sample->gyro_magnitude_dps >= CBB_CRASH_COMBO_GYRO_DPS);
+
+    // uu tien bao crash (khong bi chan boi rearm cua hard brake)
+    if (crash_g || crash_gyro || (roll_cnt >= CBB_ROLLOVER_CONFIRM_SAMPLES)) {
+        if (crash_rearm) return false;
+        event->type = CBB_EVENT_CRASH;
+        last_crash_ms = sample->timestamp_ms;
+        has_crash = true;
+    } else if (!in_rearm && (brake_cnt >= CBB_HARD_BRAKE_CONFIRM_SAMPLES)) {
+        event->type = CBB_EVENT_HARD_BRAKE;
     } else {
         return false;
     }
 
-    d->has_last_event = true;
-    d->last_event_ms = in->timestamp_ms;
+    event->timestamp_ms = sample->timestamp_ms;
+    event->sample = *sample;
+    last_evt_ms = sample->timestamp_ms;
+    has_evt = true;
+    brake_cnt = 0;
+    roll_cnt = 0;
     return true;
-}
-
-const char *event_type_to_string(event_type_t type)
-{
-    switch (type) {
-    case EVT_NONE:       return "NONE";
-    case EVT_HARD_BRAKE: return "HARD_BRAKE";
-    case EVT_CRASH:      return "CRASH";
-    case EVT_USER_MARK:  return "USER_MARK";
-    default:            return "UNKNOWN";
-    }
 }
