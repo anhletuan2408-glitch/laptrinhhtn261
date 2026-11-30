@@ -9,6 +9,11 @@
 #define REG_STATUS   0x0FU
 #define BIT_OSF      0x80U
 
+static bool bcd_valid(uint8_t b)
+{
+    return ((b >> 4) <= 9U) && ((b & 0x0FU) <= 9U);
+}
+
 static uint8_t bcd2dec(uint8_t b)
 {
     return (uint8_t)(((b >> 4) * 10U) + (b & 0x0FU));
@@ -17,6 +22,31 @@ static uint8_t bcd2dec(uint8_t b)
 static uint8_t dec2bcd(uint8_t d)
 {
     return (uint8_t)(((d / 10U) << 4) | (d % 10U));
+}
+
+static uint8_t days_in_month(uint16_t year, uint8_t month)
+{
+    static const uint8_t days[12] = {
+        31U, 28U, 31U, 30U, 31U, 30U, 31U, 31U, 30U, 31U, 30U, 31U
+    };
+    bool leap;
+    if (month < 1U || month > 12U) return 0U;
+    if (month == 2U) {
+        leap = ((year % 4U) == 0U) &&
+               (((year % 100U) != 0U) || ((year % 400U) == 0U));
+        return leap ? 29U : 28U;
+    }
+    return days[month - 1U];
+}
+
+static bool datetime_valid(const CBB_DateTime *dt)
+{
+    if (dt->year < 2000U || dt->year > 2099U ||
+        dt->month < 1U || dt->month > 12U) {
+        return false;
+    }
+    return (dt->day >= 1U && dt->day <= days_in_month(dt->year, dt->month)) &&
+           (dt->hour <= 23U && dt->minute <= 59U && dt->second <= 59U);
 }
 
 bool CBB_DS3231_Init(void)
@@ -33,22 +63,43 @@ bool CBB_DS3231_Read(CBB_DateTime *datetime)
 {
     uint8_t buf[7];
     uint8_t stat = 0;
+    uint8_t sec_b, min_b, hr_b, day_b, mon_b, yr_b;
+    bool bcd_ok, hr_ok = true;
 
     if (datetime == NULL) return false;
     if (!CBB_I2C_ReadReg(CBB_DS3231_ADDR, REG_STATUS, &stat, 1U)) return false;
     if (!CBB_I2C_ReadReg(CBB_DS3231_ADDR, REG_TIME, buf, 7U)) return false;
 
-    datetime->second = bcd2dec(buf[0] & 0x7FU);
-    datetime->minute = bcd2dec(buf[1] & 0x7FU);
-    datetime->hour   = bcd2dec(buf[2] & 0x3FU); // che do 24h
-    datetime->day    = bcd2dec(buf[4] & 0x3FU);
-    datetime->month  = bcd2dec(buf[5] & 0x1FU);
-    datetime->year   = (uint16_t)(2000U + bcd2dec(buf[6]));
+    sec_b = buf[0] & 0x7FU;
+    min_b = buf[1] & 0x7FU;
+    hr_b  = ((buf[2] & 0x40U) != 0U) ? (buf[2] & 0x1FU) : (buf[2] & 0x3FU);
+    day_b = buf[4] & 0x3FU;
+    mon_b = buf[5] & 0x1FU;
+    yr_b  = buf[6];
+    bcd_ok = bcd_valid(sec_b) && bcd_valid(min_b) && bcd_valid(hr_b) &&
+             bcd_valid(day_b) && bcd_valid(mon_b) && bcd_valid(yr_b);
 
-    datetime->valid = ((stat & BIT_OSF) == 0U) &&
-                      (datetime->month >= 1U && datetime->month <= 12U) &&
-                      (datetime->day >= 1U && datetime->day <= 31U) &&
-                      (datetime->hour <= 23U && datetime->minute <= 59U && datetime->second <= 59U);
+    datetime->second = bcd2dec(sec_b);
+    datetime->minute = bcd2dec(min_b);
+    if ((buf[2] & 0x40U) != 0U) {
+        /* che do 12h: bit 5 la PM */
+        uint8_t h12 = bcd2dec(hr_b);
+        if (h12 < 1U || h12 > 12U) {
+            hr_ok = false;
+            datetime->hour = 0U;
+        } else {
+            datetime->hour = (uint8_t)((h12 % 12U) +
+                                       (((buf[2] & 0x20U) != 0U) ? 12U : 0U));
+        }
+    } else {
+        datetime->hour = bcd2dec(hr_b);
+    }
+    datetime->day   = bcd2dec(day_b);
+    datetime->month = bcd2dec(mon_b);
+    datetime->year  = (uint16_t)(2000U + bcd2dec(yr_b));
+
+    datetime->valid = ((stat & BIT_OSF) == 0U) && bcd_ok && hr_ok &&
+                      datetime_valid(datetime);
     return true;
 }
 
@@ -57,11 +108,7 @@ bool CBB_DS3231_Set(const CBB_DateTime *datetime)
     uint8_t buf[7];
     uint8_t stat = 0;
 
-    if (datetime == NULL) return false;
-    if (datetime->year < 2000U || datetime->year > 2099U ||
-        datetime->month < 1U || datetime->month > 12U ||
-        datetime->day < 1U || datetime->day > 31U ||
-        datetime->hour > 23U || datetime->minute > 59U || datetime->second > 59U) {
+    if (datetime == NULL || !datetime_valid(datetime)) {
         return false;
     }
 

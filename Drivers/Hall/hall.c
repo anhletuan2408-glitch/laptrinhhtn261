@@ -6,6 +6,7 @@
 static volatile uint32_t last_cap = 0;
 static volatile uint32_t period_us = 0;
 static volatile uint32_t pulse_cnt = 0;
+static volatile bool timed_out = true;
 
 void CBB_Hall_Init(void)
 {
@@ -14,6 +15,7 @@ void CBB_Hall_Init(void)
     last_cap = 0;
     period_us = 0;
     pulse_cnt = 0;
+    timed_out = true;
 
     RCC->AHB1ENR |= RCC_AHB1ENR_GPIOAEN;
     RCC->APB1ENR |= RCC_APB1ENR_TIM2EN;
@@ -41,29 +43,42 @@ void CBB_Hall_Init(void)
 
 void CBB_Hall_IRQHandler(void)
 {
-    if (CBB_HALL_TIMER->SR & TIM_SR_CC1IF) {
-        uint32_t cap = CBB_HALL_TIMER->CCR1;
-        if (pulse_cnt > 0U) {
-            period_us = cap - last_cap;
+    uint32_t sr = CBB_HALL_TIMER->SR;
+    if ((sr & TIM_SR_CC1OF) != 0U) {
+        CBB_HALL_TIMER->SR = ~TIM_SR_CC1OF;
+    }
+    if ((sr & TIM_SR_CC1IF) != 0U) {
+        uint32_t cap = CBB_HALL_TIMER->CCR1; /* doc CCR1 tu dong xoa CC1IF */
+        if (!timed_out && (pulse_cnt > 0U)) {
+            uint32_t diff = cap - last_cap;
+            if (diff < 500U) {
+                return; /* bo qua xung nhieu < 500 us */
+            }
+            period_us = diff;
         }
         last_cap = cap;
+        timed_out = false;
         pulse_cnt++;
-        CBB_HALL_TIMER->SR &= ~TIM_SR_CC1IF;
     }
 }
 
 float CBB_Hall_GetSpeedKmh(uint32_t now_ms)
 {
-    uint32_t T, dt;
+    uint32_t T, dt, primask;
     (void)now_ms;
 
+    primask = __get_PRIMASK();
     __disable_irq();
     T = period_us;
     dt = CBB_HALL_TIMER->CNT - last_cap;
-    __enable_irq();
+    if (dt > (CBB_HALL_ZERO_TIMEOUT_MS * 1000U)) {
+        period_us = 0U;
+        timed_out = true;
+        T = 0U;
+    }
+    if (primask == 0U) __enable_irq();
 
-    // qua 1 giay khong co xung thi coi nhu dung yen
-    if (T == 0U || dt > (CBB_HALL_ZERO_TIMEOUT_MS * 1000U)) {
+    if (T == 0U) {
         return 0.0f;
     }
 

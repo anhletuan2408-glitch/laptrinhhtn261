@@ -9,7 +9,9 @@ bool CBB_Clock_Init100MHz(void)
     if (timeout == 0U) return false;
 
     RCC->APB1ENR |= RCC_APB1ENR_PWREN;
+    (void)RCC->APB1ENR;
     PWR->CR |= PWR_CR_VOS;
+    (void)PWR->CR;
     FLASH->ACR = FLASH_ACR_ICEN | FLASH_ACR_DCEN | FLASH_ACR_PRFTEN |
                  FLASH_ACR_LATENCY_3WS;
     RCC->CFGR = RCC_CFGR_PPRE1_DIV2;
@@ -20,6 +22,10 @@ bool CBB_Clock_Init100MHz(void)
     RCC->CR |= RCC_CR_PLLON;
     timeout = 1000000U;
     while (((RCC->CR & RCC_CR_PLLRDY) == 0U) && (--timeout != 0U)) { }
+    if (timeout == 0U) return false;
+    /* Scale 1 chi co hieu luc sau khi bat PLL (RM0383) */
+    timeout = 1000000U;
+    while (((PWR->CSR & PWR_CSR_VOSRDY) == 0U) && (--timeout != 0U)) { }
     if (timeout == 0U) return false;
     RCC->CFGR = (RCC->CFGR & ~RCC_CFGR_SW) | RCC_CFGR_SW_PLL;
     timeout = 1000000U;

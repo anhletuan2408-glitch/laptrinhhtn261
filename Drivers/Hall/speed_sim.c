@@ -26,7 +26,7 @@ void CBB_SpeedSim_Init(void)
 #if CBB_SPEED_SIM_ENABLE
     uint32_t tim_clk = CBB_APB1_CLOCK_HZ * 2U;
 
-    RCC->AHB1ENR |= RCC_AHB1ENR_GPIOAEN | RCC_AHB1ENR_GPIOBEN;
+    RCC->AHB1ENR |= RCC_AHB1ENR_GPIOAEN;
     RCC->APB1ENR |= RCC_APB1ENR_TIM3EN;
     RCC->APB2ENR |= RCC_APB2ENR_ADC1EN;
     (void)RCC->APB2ENR;
@@ -44,6 +44,11 @@ void CBB_SpeedSim_Init(void)
     CBB_POT_ADC->SMPR2 = (CBB_POT_ADC->SMPR2 & ~(7UL << (CBB_POT_ADC_CHANNEL * 3U))) |
                          (7UL << (CBB_POT_ADC_CHANNEL * 3U));
     CBB_POT_ADC->CR2 = ADC_CR2_ADON;
+    {
+        /* cho ADC on dinh (~5-10 us, > t_STAB 3 us) */
+        volatile uint32_t stab = 200U;
+        while (stab-- != 0U) __NOP();
+    }
 
     // PA6: TIM3_CH1 PWM (AF2), noi jumper J7 sang PA5
     CBB_GPIO_Mode(CBB_HALL_SIM_GPIO, CBB_HALL_SIM_PIN, 2U);
