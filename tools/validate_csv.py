@@ -36,6 +36,9 @@ def main() -> int:
             )
         for line_number, row in enumerate(reader, start=2):
             rows += 1
+            if None in row or any(value is None for value in row.values()):
+                errors.append(f"line {line_number}: wrong column count")
+                continue
             try:
                 timestamp = int(row["timestamp_ms"])
                 values = [

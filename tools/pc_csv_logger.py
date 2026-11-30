@@ -3,7 +3,7 @@
 
 Automatically creates a new CSV file on your PC whenever SW1 starts a recording
 session (CBB_SESSION,START) and closes it cleanly on SW1 stop (CBB_SESSION,STOP).
-Also syncs DS3231 RTC time from the PC clock on startup (TIME,YYYY,MM,DD,HH,MM,SS).
+Optionally syncs DS3231 RTC time from the PC clock on startup (--sync-rtc).
 
 Usage:
     python tools/pc_csv_logger.py COM5
@@ -58,7 +58,7 @@ def main() -> int:
         try:
             while True:
                 raw = ser.readline()
-                if not raw:
+                if not raw or not raw.endswith(b"\n"):
                     continue
                 line = raw.decode("ascii", errors="ignore").strip()
                 if not line:
@@ -81,13 +81,15 @@ def main() -> int:
                         print(f"[REC STOP] Closed {csv_path} ({rows_written} rows)")
                 elif line.startswith("CBB,"):
                     payload = line[4:]  # Strip leading "CBB," -> matches 8-column CSV schema!
+                    parts = payload.split(",")
+                    if len(parts) != 8:
+                        continue
                     if csv_file is not None:
                         csv_file.write(payload + "\r\n")
                         rows_written += 1
                         if rows_written % 10 == 0:
                             csv_file.flush()
-                    parts = payload.split(",")
-                    if len(parts) == 8 and parts[7] != "NONE":
+                    if parts[7] != "NONE":
                         print(f"  [EVENT] {parts[1]} | {parts[2]} km/h | |G|={parts[6]}g | {parts[7]}")
         except KeyboardInterrupt:
             print("\nExiting...")
