@@ -18,7 +18,8 @@ typedef enum {
     CBB_EVENT_NONE = 0,
     CBB_EVENT_HARD_BRAKE,
     CBB_EVENT_CRASH,
-    CBB_EVENT_MANUAL_MARK
+    CBB_EVENT_MANUAL_MARK,
+    CBB_EVENT_OVERSPEED
 } CBB_EventType;
 
 typedef enum {

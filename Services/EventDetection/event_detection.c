@@ -13,6 +13,8 @@ static bool ema_init = false;
 static float ax_ema = 0.0f;
 static uint8_t brake_cnt = 0;
 static uint8_t roll_cnt = 0;
+static uint8_t overspeed_cnt = 0;
+static bool overspeed_active = false;
 
 void CBB_EventDetection_Reset(void)
 {
@@ -24,6 +26,8 @@ void CBB_EventDetection_Reset(void)
     ax_ema = 0.0f;
     brake_cnt = 0;
     roll_cnt = 0;
+    overspeed_cnt = 0;
+    overspeed_active = false;
 }
 
 bool CBB_EventDetection_Evaluate(const CBB_SensorSample *sample,
@@ -59,6 +63,16 @@ bool CBB_EventDetection_Evaluate(const CBB_SensorSample *sample,
         roll_cnt = 0;
     }
 
+    // kiem tra qua toc do (co tre nha hysteresis de tranh bao lap lien tuc)
+    if (sample->speed_kmh >= CBB_OVERSPEED_KMH) {
+        if (overspeed_cnt < CBB_OVERSPEED_CONFIRM_SAMPLES) overspeed_cnt++;
+    } else if (sample->speed_kmh <= CBB_OVERSPEED_RELEASE_KMH) {
+        overspeed_cnt = 0;
+        overspeed_active = false;
+    } else {
+        overspeed_cnt = 0;
+    }
+
     in_rearm = has_evt && ((uint32_t)(sample->timestamp_ms - last_evt_ms) < CBB_EVENT_REARM_MS);
     crash_rearm = has_crash && ((uint32_t)(sample->timestamp_ms - last_crash_ms) < CBB_EVENT_REARM_MS);
 
@@ -67,23 +81,31 @@ bool CBB_EventDetection_Evaluate(const CBB_SensorSample *sample,
     crash_gyro = (dyn_g >= CBB_CRASH_COMBO_DELTA_G) &&
                  (sample->gyro_magnitude_dps >= CBB_CRASH_COMBO_GYRO_DPS);
 
-    // uu tien bao crash (khong bi chan boi rearm cua hard brake)
+    // thu tu uu tien: CRASH > HARD_BRAKE > OVERSPEED
     if (crash_g || crash_gyro || (roll_cnt >= CBB_ROLLOVER_CONFIRM_SAMPLES)) {
         if (crash_rearm) return false;
         event->type = CBB_EVENT_CRASH;
         last_crash_ms = sample->timestamp_ms;
         has_crash = true;
+        last_evt_ms = sample->timestamp_ms;
+        has_evt = true;
+        brake_cnt = 0;
+        roll_cnt = 0;
     } else if (!in_rearm && (brake_cnt >= CBB_HARD_BRAKE_CONFIRM_SAMPLES)) {
         event->type = CBB_EVENT_HARD_BRAKE;
+        last_evt_ms = sample->timestamp_ms;
+        has_evt = true;
+        brake_cnt = 0;
+    } else if (!in_rearm && !overspeed_active &&
+               (overspeed_cnt >= CBB_OVERSPEED_CONFIRM_SAMPLES)) {
+        event->type = CBB_EVENT_OVERSPEED;
+        overspeed_active = true;
+        overspeed_cnt = 0;
     } else {
         return false;
     }
 
     event->timestamp_ms = sample->timestamp_ms;
     event->sample = *sample;
-    last_evt_ms = sample->timestamp_ms;
-    has_evt = true;
-    brake_cnt = 0;
-    roll_cnt = 0;
     return true;
 }

@@ -83,6 +83,9 @@
 #define CBB_ACCEL_X_BIAS_G               0.00f
 #define CBB_ACCEL_FILTER_ALPHA           0.35f
 #define CBB_HARD_BRAKE_CONFIRM_SAMPLES   2U
+#define CBB_OVERSPEED_KMH               80.0f
+#define CBB_OVERSPEED_RELEASE_KMH       75.0f
+#define CBB_OVERSPEED_CONFIRM_SAMPLES    5U
 
 /* Watchdog */
 #define CBB_ENABLE_WATCHDOG              1
