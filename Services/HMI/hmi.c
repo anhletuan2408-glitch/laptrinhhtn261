@@ -28,6 +28,20 @@ static void format_time(const CBB_DateTime *datetime, char output[9])
     }
 }
 
+/* Dinh dang toc do XXX.X bang so nguyen de khong dung _printf_float */
+static void format_speed(float kmh, char output[12])
+{
+    int32_t tenths;
+    if (!(kmh > 0.0f)) {
+        kmh = 0.0f;
+    } else if (kmh > 999.9f) {
+        kmh = 999.9f;
+    }
+    tenths = (int32_t)(kmh * 10.0f + 0.5f);
+    (void)snprintf(output, 12U, "%3ld.%ld",
+                   (long)(tenths / 10), (long)(tenths % 10));
+}
+
 bool CBB_HMI_Init(void)
 {
     CBB_Button_Init();
@@ -50,15 +64,17 @@ bool CBB_HMI_Render(const CBB_SystemSnapshot *snapshot)
     static CBB_EventType s_last_event = CBB_EVENT_NONE;
     static bool alert_visible = true;
     bool full_redraw;
+    bool is_alert;
 
     if (snapshot == NULL) return false;
-    (void)snprintf(speed, sizeof(speed), "%5.1f",
-                   (double)snapshot->latest_sample.speed_kmh);
+    format_speed(snapshot->latest_sample.speed_kmh, speed);
     format_time(&snapshot->latest_sample.datetime, time);
 
+    is_alert = (snapshot->state == CBB_STATE_ALARM) ||
+               (snapshot->state == CBB_STATE_FAULT);
     full_redraw = !s_layout_ready ||
                   (snapshot->state != s_last_state) ||
-                  (snapshot->screen_index != s_last_screen) ||
+                  (!is_alert && (snapshot->screen_index != s_last_screen)) ||
                   ((snapshot->state == CBB_STATE_ALARM) &&
                    (snapshot->latest_event != s_last_event));
     s_layout_ready = true;
@@ -71,14 +87,14 @@ bool CBB_HMI_Render(const CBB_SystemSnapshot *snapshot)
             CBB_ST7735_Fill(CBB_COLOR_RED);
             CBB_ST7735_DrawText(8U, 12U, "WARNING", CBB_COLOR_YELLOW,
                                CBB_COLOR_RED, 3U);
-            CBB_ST7735_DrawText(44U, 46U, "SYSTEM", CBB_COLOR_WHITE,
+            CBB_ST7735_DrawText(44U, 44U, "SYSTEM", CBB_COLOR_WHITE,
                                CBB_COLOR_RED, 2U);
-            CBB_ST7735_DrawText(44U, 68U, "FAULT !", CBB_COLOR_WHITE,
+            CBB_ST7735_DrawText(44U, 64U, "FAULT !", CBB_COLOR_WHITE,
                                CBB_COLOR_RED, 2U);
-            CBB_ST7735_DrawText(112U, 94U, "KMH", CBB_COLOR_WHITE,
+            CBB_ST7735_DrawText(112U, 96U, "KMH", CBB_COLOR_WHITE,
                                CBB_COLOR_RED, 1U);
         }
-        CBB_ST7735_DrawText(8U, 82U, speed, CBB_COLOR_WHITE,
+        CBB_ST7735_DrawText(8U, 84U, speed, CBB_COLOR_WHITE,
                            CBB_COLOR_RED, 3U);
         return true;
     }
@@ -101,8 +117,11 @@ bool CBB_HMI_Render(const CBB_SystemSnapshot *snapshot)
             } else if (snapshot->latest_event == CBB_EVENT_OVERSPEED) {
                 CBB_ST7735_DrawText(14U, 28U, "OVERSPEED !", CBB_COLOR_YELLOW,
                                    CBB_COLOR_RED, 2U);
-            } else {
+            } else if (snapshot->latest_event == CBB_EVENT_HARD_BRAKE) {
                 CBB_ST7735_DrawText(8U, 28U, "HARD BRAKE !", CBB_COLOR_WHITE,
+                                   CBB_COLOR_RED, 2U);
+            } else {
+                CBB_ST7735_DrawText(38U, 28U, "ALARM !", CBB_COLOR_WHITE,
                                    CBB_COLOR_RED, 2U);
             }
         } else {

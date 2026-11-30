@@ -23,7 +23,11 @@ static bool drain_and_close(void)
     CBB_LogRecord record;
     bool ok = true;
     while (xQueueReceive(g_cbb_log_queue, &record, 0U) == pdPASS) {
-        if (!CBB_Port_LoggerWrite(&record)) ok = false;
+        CBB_Health_Mark(CBB_HEALTH_LOGGER);
+        if (!CBB_Port_LoggerWrite(&record)) {
+            ok = false;
+            break;
+        }
     }
     if (!CBB_Port_LoggerFlush()) ok = false;
     if (!CBB_Port_LoggerClose()) ok = false;

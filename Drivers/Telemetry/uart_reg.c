@@ -32,7 +32,11 @@ void CBB_UART_Init(void)
     CBB_GPIO_AF(CBB_TELEMETRY_GPIO, CBB_TELEMETRY_RX_PIN, 7U);
     CBB_GPIO_Pull(CBB_TELEMETRY_GPIO, CBB_TELEMETRY_RX_PIN, 1U);
 
+    s_rx_head = 0U;
+    s_rx_tail = 0U;
     CBB_TELEMETRY_USART->CR1 = 0U;
+    CBB_TELEMETRY_USART->CR2 = 0U;
+    CBB_TELEMETRY_USART->CR3 = 0U;
     CBB_TELEMETRY_USART->BRR =
         (CBB_APB1_CLOCK_HZ + (CBB_TELEMETRY_BAUD / 2U)) /
         CBB_TELEMETRY_BAUD;
@@ -72,13 +76,18 @@ bool CBB_UART_ReadByte(uint8_t *value)
 void USART2_IRQHandler(void)
 {
     uint32_t status = CBB_TELEMETRY_USART->SR;
-    if ((status & (USART_SR_RXNE | USART_SR_ORE)) != 0U) {
+    /* Luon doc SR roi DR de xoa co loi ORE/FE/NE/PE; chi luu byte hop le */
+    if ((status & (USART_SR_RXNE | USART_SR_ORE |
+                   USART_SR_FE | USART_SR_NE | USART_SR_PE)) != 0U) {
         uint8_t value = (uint8_t)CBB_TELEMETRY_USART->DR;
-        uint16_t next = (uint16_t)((s_rx_head + 1U) %
-                                   CBB_UART_RX_BUFFER_SIZE);
-        if (next != s_rx_tail) {
-            s_rx_buffer[s_rx_head] = value;
-            s_rx_head = next;
+        if (((status & USART_SR_RXNE) != 0U) &&
+            ((status & (USART_SR_FE | USART_SR_NE | USART_SR_PE)) == 0U)) {
+            uint16_t next = (uint16_t)((s_rx_head + 1U) %
+                                       CBB_UART_RX_BUFFER_SIZE);
+            if (next != s_rx_tail) {
+                s_rx_buffer[s_rx_head] = value;
+                s_rx_head = next;
+            }
         }
     }
 }

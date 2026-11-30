@@ -12,12 +12,12 @@
 #define CBB_SENSOR_PERIOD_MS          100U
 #define CBB_SENSOR_FAILURE_LIMIT        3U
 
-static void send_sensor_status(CBB_SystemMessageType type)
+static bool send_sensor_status(CBB_SystemMessageType type)
 {
     CBB_SystemMessage message;
     memset(&message, 0, sizeof(message));
     message.type = type;
-    (void)CBB_Queues_SendMessage(&message, pdMS_TO_TICKS(20U));
+    return CBB_Queues_SendMessage(&message, pdMS_TO_TICKS(20U)) == pdPASS;
 }
 
 void CBB_Sensor_Task(void *argument)
@@ -37,8 +37,8 @@ void CBB_Sensor_Task(void *argument)
         CBB_Port_ProcessTelemetryCommands();
         if (CBB_Port_ReadSensorSample(&sample)) {
             telemetry_event = CBB_EVENT_NONE;
-            if (fault_reported) {
-                send_sensor_status(CBB_MSG_SENSOR_RECOVERED);
+            if (fault_reported &&
+                send_sensor_status(CBB_MSG_SENSOR_RECOVERED)) {
                 fault_reported = false;
             }
             failures = 0U;
@@ -52,9 +52,7 @@ void CBB_Sensor_Task(void *argument)
                 (void)CBB_Queues_SendMessage(&message, pdMS_TO_TICKS(5U));
             }
 
-            /* When recording is active, LoggerTask exclusively owns USART2 TX
-             * and streams queued CSV rows to the PC with zero bus contention.
-             * When idle, stream live preview telemetry directly to the PC dashboard. */
+            /* Chi gui telemetry truc tiep khi logger khong hoat dong */
             bits = xEventGroupGetBits(g_cbb_event_group);
             if ((bits & CBB_EVT_RECORDING) != 0U) {
                 record.kind = (telemetry_event == CBB_EVENT_NONE) ?
@@ -63,12 +61,16 @@ void CBB_Sensor_Task(void *argument)
                 record.event = telemetry_event;
                 if (CBB_Queues_SendLog(&record, 0U) != pdPASS)
                     CBB_SystemManager_IncrementDroppedLogs();
-            } else if ((bits & CBB_EVT_STOPPING) == 0U) {
+            } else if ((bits & (CBB_EVT_RECORDING | CBB_EVT_STARTING |
+                                CBB_EVT_STOPPING)) == 0U) {
                 CBB_Port_StreamTelemetry(&sample, telemetry_event);
             }
-        } else if (++failures >= CBB_SENSOR_FAILURE_LIMIT && !fault_reported) {
-            send_sensor_status(CBB_MSG_SENSOR_FAULT);
-            fault_reported = true;
+        } else {
+            if (failures < CBB_SENSOR_FAILURE_LIMIT) failures++;
+            if ((failures >= CBB_SENSOR_FAILURE_LIMIT) && !fault_reported &&
+                send_sensor_status(CBB_MSG_SENSOR_FAULT)) {
+                fault_reported = true;
+            }
         }
         CBB_Health_Mark(CBB_HEALTH_SENSOR);
         vTaskDelayUntil(&wake, pdMS_TO_TICKS(CBB_SENSOR_PERIOD_MS));

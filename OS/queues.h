@@ -17,6 +17,7 @@ extern QueueHandle_t g_cbb_message_queue;
 extern QueueHandle_t g_cbb_logger_control_queue;
 extern SemaphoreHandle_t g_cbb_state_mutex;
 extern SemaphoreHandle_t g_cbb_i2c_mutex;
+extern SemaphoreHandle_t g_cbb_uart_mutex;
 
 BaseType_t CBB_Queues_Init(void);
 BaseType_t CBB_Queues_SendCommand(CBB_CommandType command, TickType_t wait);

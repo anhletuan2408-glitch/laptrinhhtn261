@@ -107,19 +107,32 @@ static const uint8_t *glyph(char c)
     return blank;
 }
 
+static void gpio_speed(GPIO_TypeDef *gpio, uint32_t pin, uint32_t speed)
+{
+    gpio->OSPEEDR = (gpio->OSPEEDR & ~(3UL << (pin * 2U))) |
+                    ((speed & 3UL) << (pin * 2U));
+}
+
 bool CBB_ST7735_Init(void)
 {
     RCC->AHB1ENR |= RCC_AHB1ENR_GPIOAEN | RCC_AHB1ENR_GPIOBEN;
     RCC->APB1ENR |= RCC_APB1ENR_SPI2EN;
     (void)RCC->APB1ENR;
+    /* Dat toc do High cho SPI2 12.5 MHz va cac chan dieu khien TFT */
+    gpio_speed(CBB_TFT_SPI_GPIO, CBB_TFT_SCK_PIN, 2U);
+    gpio_speed(CBB_TFT_SPI_GPIO, CBB_TFT_MOSI_PIN, 2U);
+    gpio_speed(CBB_TFT_CS_GPIO, CBB_TFT_CS_PIN, 2U);
+    gpio_speed(CBB_TFT_DC_GPIO, CBB_TFT_DC_PIN, 2U);
+    gpio_speed(CBB_TFT_RST_GPIO, CBB_TFT_RST_PIN, 2U);
     CBB_GPIO_Mode(CBB_TFT_SPI_GPIO, CBB_TFT_SCK_PIN, 2U);
     CBB_GPIO_Mode(CBB_TFT_SPI_GPIO, CBB_TFT_MOSI_PIN, 2U);
     CBB_GPIO_AF(CBB_TFT_SPI_GPIO, CBB_TFT_SCK_PIN, 5U);
     CBB_GPIO_AF(CBB_TFT_SPI_GPIO, CBB_TFT_MOSI_PIN, 5U);
+    /* Keo CS len cao truoc khi bat output de tranh xung thap luc khoi dong */
+    select(false);
     CBB_GPIO_Mode(CBB_TFT_CS_GPIO, CBB_TFT_CS_PIN, 1U);
     CBB_GPIO_Mode(CBB_TFT_DC_GPIO, CBB_TFT_DC_PIN, 1U);
     CBB_GPIO_Mode(CBB_TFT_RST_GPIO, CBB_TFT_RST_PIN, 1U);
-    select(false);
 
     CBB_TFT_SPI->CR1 = SPI_CR1_MSTR | SPI_CR1_SSM | SPI_CR1_SSI |
                        SPI_CR1_BR_0;

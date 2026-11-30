@@ -73,8 +73,16 @@ bool CBB_EventDetection_Evaluate(const CBB_SensorSample *sample,
         overspeed_cnt = 0;
     }
 
-    in_rearm = has_evt && ((uint32_t)(sample->timestamp_ms - last_evt_ms) < CBB_EVENT_REARM_MS);
-    crash_rearm = has_crash && ((uint32_t)(sample->timestamp_ms - last_crash_ms) < CBB_EVENT_REARM_MS);
+    if (has_evt &&
+        ((uint32_t)(sample->timestamp_ms - last_evt_ms) >= CBB_EVENT_REARM_MS)) {
+        has_evt = false;
+    }
+    if (has_crash &&
+        ((uint32_t)(sample->timestamp_ms - last_crash_ms) >= CBB_EVENT_REARM_MS)) {
+        has_crash = false;
+    }
+    in_rearm = has_evt;
+    crash_rearm = has_crash;
 
     dyn_g = fabsf(sample->accel_magnitude_g - 1.0f);
     crash_g = (dyn_g >= CBB_CRASH_DELTA_G);

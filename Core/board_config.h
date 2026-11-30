@@ -51,11 +51,11 @@
 #define CBB_SPEED_SIM_MAX_KMH          180.0f
 #define CBB_SPEED_SIM_DEADBAND_KMH     1.5f
 
-/* Buttons PB0, PB1, PB2 (active low) */
+/* Buttons: SW1=PB0, SW2=PB1, SW3=PB10 (active low, keo len noi) */
 #define CBB_BUTTON_GPIO                GPIOB
 #define CBB_BUTTON_START_STOP_PIN      0U
 #define CBB_BUTTON_NEXT_PIN            1U
-#define CBB_BUTTON_MARK_PIN            2U
+#define CBB_BUTTON_MARK_PIN            10U
 #define CBB_BUTTON_DEBOUNCE_MS         30U
 
 /* LED PC13 & Buzzer PA8 */

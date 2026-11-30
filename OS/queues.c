@@ -6,6 +6,7 @@ QueueHandle_t g_cbb_message_queue = NULL;
 QueueHandle_t g_cbb_logger_control_queue = NULL;
 SemaphoreHandle_t g_cbb_state_mutex = NULL;
 SemaphoreHandle_t g_cbb_i2c_mutex = NULL;
+SemaphoreHandle_t g_cbb_uart_mutex = NULL;
 
 BaseType_t CBB_Queues_Init(void)
 {
@@ -19,11 +20,13 @@ BaseType_t CBB_Queues_Init(void)
                                               sizeof(CBB_LoggerControl));
     g_cbb_state_mutex = xSemaphoreCreateMutex();
     g_cbb_i2c_mutex = xSemaphoreCreateMutex();
+    g_cbb_uart_mutex = xSemaphoreCreateMutex();
 
     if ((g_cbb_log_queue == NULL) || (g_cbb_command_queue == NULL) ||
         (g_cbb_message_queue == NULL) ||
         (g_cbb_logger_control_queue == NULL) ||
-        (g_cbb_state_mutex == NULL) || (g_cbb_i2c_mutex == NULL)) {
+        (g_cbb_state_mutex == NULL) || (g_cbb_i2c_mutex == NULL) ||
+        (g_cbb_uart_mutex == NULL)) {
         return pdFAIL;
     }
     return pdPASS;

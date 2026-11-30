@@ -20,6 +20,7 @@ bool CBB_OS_Init(void)
         !CBB_Port_Init()) {
         return false;
     }
+    CBB_SystemManager_Init();
     if (xTaskCreate(CBB_SystemManager_Task, "manager",
                     CBB_STACK_MANAGER_WORDS, NULL, CBB_PRIO_MANAGER,
                     NULL) != pdPASS) return false;

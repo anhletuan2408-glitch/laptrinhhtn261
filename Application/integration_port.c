@@ -43,14 +43,19 @@ bool CBB_Port_ReadSensorSample(CBB_SensorSample *sample)
 {
     CBB_ImuData imu;
     bool ok;
+    bool was_uninit;
     const float rad_to_deg = 57.2957795f;
     if (sample == NULL) return false;
     memset(&sample->datetime, 0, sizeof(sample->datetime));
     sample->timestamp_ms = CBB_Port_GetTimestampMs();
     if (xSemaphoreTake(g_cbb_i2c_mutex, pdMS_TO_TICKS(20U)) != pdPASS)
         return false;
+    was_uninit = !s_sensor_initialized;
     if (!s_sensor_initialized) {
         s_sensor_initialized = CBB_MPU6050_Init();
+        if (was_uninit && s_sensor_initialized) {
+            CBB_EventDetection_Reset();
+        }
     }
     ok = s_sensor_initialized && CBB_MPU6050_ReadImu(&imu);
     if (!ok) s_sensor_initialized = false;
@@ -76,10 +81,17 @@ bool CBB_Port_ReadSensorSample(CBB_SensorSample *sample)
     sample->gyro_magnitude_dps = sqrtf((imu.gyro_x_dps * imu.gyro_x_dps) +
                                        (imu.gyro_y_dps * imu.gyro_y_dps) +
                                        (imu.gyro_z_dps * imu.gyro_z_dps));
-    sample->pitch_deg = atan2f(-imu.accel_x_g,
-                               sqrtf((imu.accel_y_g * imu.accel_y_g) +
-                                     (imu.accel_z_g * imu.accel_z_g))) * rad_to_deg;
-    sample->roll_deg = atan2f(imu.accel_y_g, imu.accel_z_g) * rad_to_deg;
+    /* Chi tinh goc nghieng khi gia toc gan 1g de tranh bao lat gia */
+    if ((sample->accel_magnitude_g >= 0.65f) &&
+        (sample->accel_magnitude_g <= 1.35f)) {
+        sample->pitch_deg = atan2f(-imu.accel_x_g,
+                                   sqrtf((imu.accel_y_g * imu.accel_y_g) +
+                                         (imu.accel_z_g * imu.accel_z_g))) * rad_to_deg;
+        sample->roll_deg = atan2f(imu.accel_y_g, imu.accel_z_g) * rad_to_deg;
+    } else {
+        sample->pitch_deg = 0.0f;
+        sample->roll_deg = 0.0f;
+    }
     sample->speed_kmh = CBB_Speed_GetKmh(sample->timestamp_ms);
     return true;
 }
@@ -110,6 +122,9 @@ void CBB_Port_SetAlarm(bool enabled)
 
 bool CBB_Port_LoggerOpen(uint32_t start_timestamp_ms)
 {
+    taskENTER_CRITICAL();
+    s_pending_telemetry_event = CBB_EVENT_NONE;
+    taskEXIT_CRITICAL();
     return CBB_Logger_Open(start_timestamp_ms);
 }
 

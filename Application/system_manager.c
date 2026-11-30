@@ -56,8 +56,19 @@ void CBB_SystemManager_PublishSample(const CBB_SensorSample *sample)
     snapshot_unlock();
 }
 
+void CBB_SystemManager_Init(void)
+{
+    memset(&s_snapshot, 0, sizeof(s_snapshot));
+    s_snapshot.state = CBB_STATE_IDLE;
+    s_snapshot.sensor_ok = true;
+    s_snapshot.serial_ok = true;
+}
+
 void CBB_SystemManager_IncrementDroppedLogs(void)
 {
+    if (g_cbb_state_mutex == NULL) {
+        return;
+    }
     snapshot_lock();
     s_snapshot.dropped_log_records++;
     snapshot_unlock();
@@ -86,7 +97,8 @@ static void post_manual_mark(void)
     }
 }
 
-static void handle_command(CBB_CommandType command, TickType_t *alarm_deadline)
+static void handle_command(CBB_CommandType command, bool *alarm_active,
+                           TickType_t *alarm_deadline)
 {
     CBB_LoggerControl logger_command;
     CBB_SystemState state;
@@ -100,19 +112,23 @@ static void handle_command(CBB_CommandType command, TickType_t *alarm_deadline)
     case CBB_CMD_START_RECORDING:
         if (state == CBB_STATE_IDLE) {
             logger_command = CBB_LOG_CTRL_START;
+            xEventGroupSetBits(g_cbb_event_group, CBB_EVT_STARTING);
             if (xQueueSend(g_cbb_logger_control_queue, &logger_command,
                            pdMS_TO_TICKS(20U)) == pdPASS) {
                 set_state(CBB_STATE_STARTING);
+            } else {
+                xEventGroupClearBits(g_cbb_event_group, CBB_EVT_STARTING);
             }
         }
         break;
 
     case CBB_CMD_SILENCE_ALARM:
-        /* Silence buzzer immediately WITHOUT interrupting active PC CSV recording. */
-        CBB_Port_SetAlarm(false);
-        xEventGroupClearBits(g_cbb_event_group, CBB_EVT_ALARM_ACTIVE);
-        if (alarm_deadline != NULL) *alarm_deadline = 0U;
+        /* Chi tat coi khi dang o trang thai ALARM (tranh tat nham coi FAULT) */
         if (state == CBB_STATE_ALARM) {
+            CBB_Port_SetAlarm(false);
+            xEventGroupClearBits(g_cbb_event_group, CBB_EVT_ALARM_ACTIVE);
+            if (alarm_active != NULL) *alarm_active = false;
+            if (alarm_deadline != NULL) *alarm_deadline = 0U;
             bits = xEventGroupGetBits(g_cbb_event_group);
             if ((bits & CBB_EVT_RECORDING) != 0U)
                 set_state(CBB_STATE_RECORDING);
@@ -126,6 +142,7 @@ static void handle_command(CBB_CommandType command, TickType_t *alarm_deadline)
         if ((bits & CBB_EVT_ALARM_ACTIVE) != 0U) {
             CBB_Port_SetAlarm(false);
             xEventGroupClearBits(g_cbb_event_group, CBB_EVT_ALARM_ACTIVE);
+            if (alarm_active != NULL) *alarm_active = false;
             if (alarm_deadline != NULL) *alarm_deadline = 0U;
         }
         if ((bits & CBB_EVT_RECORDING) != 0U) {
@@ -156,12 +173,14 @@ static void handle_command(CBB_CommandType command, TickType_t *alarm_deadline)
     case CBB_CMD_CLEAR_FAULT:
         if (state == CBB_STATE_FAULT) {
             bits = xEventGroupGetBits(g_cbb_event_group);
-            if ((bits & CBB_EVT_SENSOR_FAULT) != 0U) break;
+            if ((bits & (CBB_EVT_SENSOR_FAULT | CBB_EVT_STOPPING)) != 0U) break;
             snapshot_lock();
             s_snapshot.serial_ok = true;
             snapshot_unlock();
             xEventGroupClearBits(g_cbb_event_group,
                                  CBB_EVT_LOGGER_FAULT | CBB_EVT_ALARM_ACTIVE);
+            if (alarm_active != NULL) *alarm_active = false;
+            if (alarm_deadline != NULL) *alarm_deadline = 0U;
             CBB_Port_SetAlarm(false);
             set_state(CBB_STATE_IDLE);
         }
@@ -172,40 +191,55 @@ static void handle_command(CBB_CommandType command, TickType_t *alarm_deadline)
     }
 }
 
-static void handle_message(const CBB_SystemMessage *message,
+static void handle_message(const CBB_SystemMessage *message, bool *alarm_active,
                            TickType_t *alarm_deadline)
 {
     switch (message->type) {
     case CBB_MSG_EVENT_DETECTED:
     {
         CBB_SystemState current_state;
+        CBB_EventType prev_event;
         snapshot_lock();
         current_state = s_snapshot.state;
+        prev_event = s_snapshot.latest_event;
         snapshot_unlock();
-        if ((current_state != CBB_STATE_IDLE) &&
-            (current_state != CBB_STATE_RECORDING) &&
-            (current_state != CBB_STATE_ALARM)) {
+        if ((current_state == CBB_STATE_FAULT) ||
+            (current_state == CBB_STATE_INIT)) {
             break;
         }
-        snapshot_lock();
-        s_snapshot.latest_event = message->event.type;
-        snapshot_unlock();
+        /* Giu canh bao CRASH neu dang trong cua so ALARM */
+        if (!(((current_state == CBB_STATE_ALARM) || *alarm_active) &&
+              (prev_event == CBB_EVENT_CRASH) &&
+              (message->event.type != CBB_EVENT_CRASH))) {
+            snapshot_lock();
+            s_snapshot.latest_event = message->event.type;
+            snapshot_unlock();
+        }
         CBB_Port_SetAlarm(true);
         xEventGroupSetBits(g_cbb_event_group, CBB_EVT_ALARM_ACTIVE);
+        *alarm_active = true;
         *alarm_deadline = xTaskGetTickCount() + pdMS_TO_TICKS(CBB_ALARM_HOLD_MS);
-        set_state(CBB_STATE_ALARM);
+        if ((current_state == CBB_STATE_IDLE) ||
+            (current_state == CBB_STATE_RECORDING) ||
+            (current_state == CBB_STATE_ALARM)) {
+            set_state(CBB_STATE_ALARM);
+        }
         break;
     }
 
     case CBB_MSG_SENSOR_FAULT:
     {
         CBB_LoggerControl logger_command = CBB_LOG_CTRL_STOP;
+        EventBits_t bits;
         snapshot_lock();
         s_snapshot.sensor_ok = false;
         snapshot_unlock();
         xEventGroupSetBits(g_cbb_event_group, CBB_EVT_SENSOR_FAULT);
-        if ((xEventGroupGetBits(g_cbb_event_group) & CBB_EVT_RECORDING) != 0U) {
-            xEventGroupClearBits(g_cbb_event_group, CBB_EVT_RECORDING);
+        bits = xEventGroupGetBits(g_cbb_event_group);
+        if ((bits & (CBB_EVT_RECORDING | CBB_EVT_STARTING)) != 0U) {
+            xEventGroupClearBits(g_cbb_event_group,
+                                 CBB_EVT_RECORDING | CBB_EVT_STARTING);
+            xEventGroupSetBits(g_cbb_event_group, CBB_EVT_STOPPING);
             (void)xQueueSend(g_cbb_logger_control_queue, &logger_command,
                              pdMS_TO_TICKS(20U));
         }
@@ -221,23 +255,48 @@ static void handle_message(const CBB_SystemMessage *message,
         break;
 
     case CBB_MSG_LOGGER_STARTED:
+    {
+        EventBits_t bits;
+        xEventGroupClearBits(g_cbb_event_group, CBB_EVT_STARTING);
+        bits = xEventGroupGetBits(g_cbb_event_group);
+        if ((bits & CBB_EVT_SENSOR_FAULT) != 0U) {
+            /* Cam bien da loi trong luc mo logger -> dung logger ngay */
+            if ((bits & CBB_EVT_STOPPING) == 0U) {
+                CBB_LoggerControl stop_cmd = CBB_LOG_CTRL_STOP;
+                xEventGroupSetBits(g_cbb_event_group, CBB_EVT_STOPPING);
+                (void)xQueueSend(g_cbb_logger_control_queue, &stop_cmd,
+                                 pdMS_TO_TICKS(20U));
+            }
+            set_state(CBB_STATE_FAULT);
+            break;
+        }
         snapshot_lock();
         s_snapshot.serial_ok = true;
         snapshot_unlock();
         xEventGroupSetBits(g_cbb_event_group, CBB_EVT_RECORDING);
         xEventGroupClearBits(g_cbb_event_group, CBB_EVT_LOGGER_FAULT);
-        set_state(CBB_STATE_RECORDING);
+        if ((bits & CBB_EVT_ALARM_ACTIVE) != 0U)
+            set_state(CBB_STATE_ALARM);
+        else
+            set_state(CBB_STATE_RECORDING);
         break;
+    }
 
     case CBB_MSG_LOGGER_STOPPED:
+    {
+        EventBits_t bits;
         xEventGroupClearBits(g_cbb_event_group,
-                             CBB_EVT_RECORDING | CBB_EVT_STOPPING);
-        if ((xEventGroupGetBits(g_cbb_event_group) &
-             (CBB_EVT_SENSOR_FAULT | CBB_EVT_LOGGER_FAULT)) != 0U)
+                             CBB_EVT_RECORDING | CBB_EVT_STARTING |
+                             CBB_EVT_STOPPING);
+        bits = xEventGroupGetBits(g_cbb_event_group);
+        if ((bits & (CBB_EVT_SENSOR_FAULT | CBB_EVT_LOGGER_FAULT)) != 0U)
             set_state(CBB_STATE_FAULT);
+        else if ((bits & CBB_EVT_ALARM_ACTIVE) != 0U)
+            set_state(CBB_STATE_ALARM);
         else
             set_state(CBB_STATE_IDLE);
         break;
+    }
 
     case CBB_MSG_LOGGER_FAULT:
         snapshot_lock();
@@ -245,7 +304,10 @@ static void handle_message(const CBB_SystemMessage *message,
         snapshot_unlock();
         xEventGroupSetBits(g_cbb_event_group, CBB_EVT_LOGGER_FAULT);
         xEventGroupClearBits(g_cbb_event_group,
-                             CBB_EVT_RECORDING | CBB_EVT_STOPPING);
+                             CBB_EVT_STARTING | CBB_EVT_RECORDING |
+                             CBB_EVT_STOPPING | CBB_EVT_ALARM_ACTIVE);
+        *alarm_active = false;
+        *alarm_deadline = 0U;
         set_state(CBB_STATE_FAULT);
         CBB_Port_SetAlarm(true);
         break;
@@ -259,32 +321,29 @@ void CBB_SystemManager_Task(void *argument)
 {
     CBB_CommandType command;
     CBB_SystemMessage message;
+    bool alarm_active = false;
     TickType_t alarm_deadline = 0U;
     TickType_t health_wake;
     (void)argument;
 
-    memset(&s_snapshot, 0, sizeof(s_snapshot));
-    s_snapshot.state = CBB_STATE_INIT;
-    s_snapshot.sensor_ok = true;
-    s_snapshot.serial_ok = true;
     CBB_Port_SetAlarm(false);
-    set_state(CBB_STATE_IDLE);
     CBB_Health_StartWatchdog();
     health_wake = xTaskGetTickCount();
 
     for (;;) {
         while (xQueueReceive(g_cbb_command_queue, &command, 0U) == pdPASS) {
-            handle_command(command, &alarm_deadline);
+            handle_command(command, &alarm_active, &alarm_deadline);
         }
         while (xQueueReceive(g_cbb_message_queue, &message, 0U) == pdPASS) {
-            handle_message(&message, &alarm_deadline);
+            handle_message(&message, &alarm_active, &alarm_deadline);
         }
 
-        if ((alarm_deadline != 0U) &&
+        if (alarm_active &&
             ((int32_t)(xTaskGetTickCount() - alarm_deadline) >= 0)) {
             CBB_SystemState state;
             CBB_Port_SetAlarm(false);
             xEventGroupClearBits(g_cbb_event_group, CBB_EVT_ALARM_ACTIVE);
+            alarm_active = false;
             alarm_deadline = 0U;
             snapshot_lock();
             state = s_snapshot.state;
